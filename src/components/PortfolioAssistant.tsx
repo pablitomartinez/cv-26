@@ -1,5 +1,16 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import {
+  FormEvent,
+  ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { Bot, Send, X } from "lucide-react";
+import MatrixRevealText from "@/components/MatrixRevealText";
+import TechBurstCanvas, {
+  type TechBurstHandle,
+} from "@/components/TechBurstCanvas";
 import {
   AssistantRequestError,
   getVisibleAssistantContent,
@@ -14,8 +25,7 @@ interface ChatMessage {
   id: number;
   role: MessageRole;
   content: string;
-  fullContent?: string;
-  isRevealing?: boolean;
+  animate?: boolean;
   retryContent?: string;
 }
 
@@ -24,6 +34,7 @@ const initialMessage: ChatMessage = {
   role: "assistant",
   content:
     "Hola 👋 Soy el asistente de Pablo. Puedo contarte sobre su experiencia, proyectos, tecnologías y formación.",
+  animate: true,
 };
 
 const suggestedQuestions = [
@@ -34,8 +45,6 @@ const suggestedQuestions = [
 ];
 
 const MAX_HISTORY_ITEMS = 8;
-const REVEAL_CHUNK_SIZE = 3;
-const REVEAL_INTERVAL_MS = 28;
 const isSafeLink = (url: string): boolean => {
   try {
     const parsedUrl = new URL(url);
@@ -142,13 +151,34 @@ const PortfolioAssistant = () => {
   const [isSending, setIsSending] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const techBurstRef = useRef<TechBurstHandle>(null);
   const wasOpenRef = useRef(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const nextMessageId = useRef(2);
   const requestInFlightRef = useRef(false);
-  const revealingMessage = messages.find((message) => message.isRevealing);
-  const revealingMessageId = revealingMessage?.id;
-  const revealingContent = revealingMessage?.fullContent;
+
+  const openAssistant = useCallback(() => {
+    // Only a fresh chat replays the greeting; existing history stays static.
+    setMessages((currentMessages) =>
+      currentMessages.length === 1
+        ? [{ ...currentMessages[0], animate: true }]
+        : currentMessages,
+    );
+    setIsOpen(true);
+  }, []);
+
+  const closeAssistant = useCallback(() => {
+    // A panel closed mid-animation should not replay its history on reopen.
+    setMessages((currentMessages) =>
+      currentMessages.some((message) => message.animate)
+        ? currentMessages.map((message) =>
+            message.animate ? { ...message, animate: false } : message,
+          )
+        : currentMessages,
+    );
+    setIsOpen(false);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -163,13 +193,13 @@ const PortfolioAssistant = () => {
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
-        setIsOpen(false);
+        closeAssistant();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen]);
+  }, [closeAssistant, isOpen]);
 
   useEffect(() => {
     window.dispatchEvent(
@@ -180,64 +210,20 @@ const PortfolioAssistant = () => {
   }, [isOpen]);
 
   useEffect(() => {
-    if (revealingMessageId === undefined || revealingContent === undefined) return;
+    if (!isOpen) return;
 
-    const messageId = revealingMessageId;
-    const fullContent = revealingContent;
-    let interval: number | undefined;
-    let watchdog: number | undefined;
-    const finish = () => {
-      window.clearInterval(interval);
-      window.clearTimeout(watchdog);
-      setMessages((currentMessages) =>
-        currentMessages.map((message) =>
-          message.id === messageId
-            ? { ...message, content: fullContent, isRevealing: false }
-            : message,
-        ),
+    // Let the panel mount and settle before aiming the burst at its header.
+    const frame = window.requestAnimationFrame(() => {
+      const rect = panelRef.current?.getBoundingClientRect();
+      techBurstRef.current?.burst(
+        rect ? rect.left + 32 : window.innerWidth - 48,
+        rect ? rect.top + 26 : window.innerHeight - 48,
+        1.05,
       );
-    };
+    });
 
-    try {
-      if (!isOpen || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        finish();
-        return;
-      }
-
-      const parts = fullContent.split(/(\s+)/);
-      let nextIndex = REVEAL_CHUNK_SIZE;
-      let lastTick = Date.now();
-      interval = window.setInterval(() => {
-        // A suspended or stalled animation should resume with the complete answer.
-        const now = Date.now();
-        if (now - lastTick > REVEAL_INTERVAL_MS * 10) {
-          finish();
-          return;
-        }
-        lastTick = now;
-        nextIndex = Math.min(nextIndex + REVEAL_CHUNK_SIZE, parts.length);
-        if (nextIndex >= parts.length) {
-          finish();
-          return;
-        }
-        const content = parts.slice(0, nextIndex).join("");
-        setMessages((currentMessages) =>
-          currentMessages.map((message) =>
-            message.id === messageId ? { ...message, content } : message,
-          ),
-        );
-      }, REVEAL_INTERVAL_MS);
-      watchdog = window.setTimeout(
-        finish,
-        Math.ceil(parts.length / REVEAL_CHUNK_SIZE) * REVEAL_INTERVAL_MS + 1000,
-      );
-    } catch {
-      finish();
-    }
-
-    // Closing the panel or replacing an animation always preserves its answer.
-    return finish;
-  }, [isOpen, revealingMessageId, revealingContent]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -252,14 +238,20 @@ const PortfolioAssistant = () => {
     });
   }, [isOpen, isSending, messages]);
 
-  const closeAssistant = () => {
-    setIsOpen(false);
-  };
+  const handleRevealComplete = useCallback((messageId: number) => {
+    setMessages((currentMessages) =>
+      currentMessages.map((message) =>
+        message.id === messageId && message.animate
+          ? { ...message, animate: false }
+          : message,
+      ),
+    );
+  }, []);
 
   const buildHistoryPayload = (currentMessages: ChatMessage[]) =>
-    currentMessages.slice(-MAX_HISTORY_ITEMS).map(({ role, content, fullContent }) => ({
+    currentMessages.slice(-MAX_HISTORY_ITEMS).map(({ role, content }) => ({
       role,
-      content: fullContent ?? content,
+      content,
     }));
 
   const buildRateLimitMessage = (retryAfterHeader: string | null): string => {
@@ -298,16 +290,13 @@ const PortfolioAssistant = () => {
 
       // Capture the ID before React executes any queued state updater.
       const assistantMessageId = nextMessageId.current++;
-      const parts = fullContent.split(/(\s+)/);
-      const visibleContent = parts.slice(0, REVEAL_CHUNK_SIZE).join("");
       setMessages((currentMessages) => [
         ...currentMessages,
         {
           id: assistantMessageId,
           role: "assistant",
-          content: visibleContent,
-          fullContent,
-          isRevealing: parts.length > REVEAL_CHUNK_SIZE,
+          content: fullContent,
+          animate: true,
         },
       ]);
     } catch (error) {
@@ -327,6 +316,7 @@ const PortfolioAssistant = () => {
             errorKind === "rate_limit"
               ? buildRateLimitMessage(retryAfter)
               : genericAssistantError,
+          animate: false,
           retryContent: trimmedContent,
         },
       ]);
@@ -346,27 +336,28 @@ const PortfolioAssistant = () => {
     <>
       {isOpen && (
         <section
+          ref={panelRef}
           id="portfolio-assistant-panel"
           role="dialog"
           aria-labelledby="portfolio-assistant-title"
           aria-describedby="portfolio-assistant-description"
           // One layer above Header (100), so it cannot intercept the close button.
-          className="fixed inset-x-3 bottom-3 z-[101] flex h-[min(78dvh,680px)] flex-col overflow-hidden rounded-2xl border border-primary/20 bg-card text-card-foreground shadow-2xl sm:inset-x-auto sm:bottom-24 sm:right-5 sm:h-[min(640px,calc(100dvh-8rem))] sm:w-[min(410px,calc(100vw-2.5rem))] md:right-8"
+          className="fixed inset-x-3 bottom-3 z-[101] flex h-[min(78dvh,680px)] origin-bottom animate-in flex-col overflow-hidden rounded-2xl border border-primary/20 bg-card text-card-foreground shadow-2xl duration-200 ease-out fade-in-0 slide-in-from-bottom-3 zoom-in-95 sm:inset-x-auto sm:bottom-24 sm:right-5 sm:h-[min(640px,calc(100dvh-8rem))] sm:w-[min(410px,calc(100vw-2.5rem))] sm:origin-bottom-right md:right-8 motion-reduce:animate-none"
         >
-          <header className="flex items-start gap-3 border-b border-border bg-background/70 px-4 py-4 backdrop-blur-sm">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
-              <Bot size={21} strokeWidth={1.8} aria-hidden="true" />
+          <header className="flex items-center gap-3 border-b border-border bg-background/70 px-4 py-3.5 backdrop-blur-sm sm:py-4">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground sm:h-10 sm:w-10">
+              <Bot size={20} strokeWidth={1.8} aria-hidden="true" />
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <h2
                   id="portfolio-assistant-title"
-                  className="text-base font-display text-foreground"
+                  className="whitespace-nowrap text-base font-display leading-tight text-foreground"
                 >
                   Asistente de Pablo
                 </h2>
-                <span className="rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-primary">
+                <span className="shrink-0 whitespace-nowrap rounded-full border border-primary/20 bg-primary/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-widest text-primary">
                   IA activa
                 </span>
               </div>
@@ -382,7 +373,7 @@ const PortfolioAssistant = () => {
               type="button"
               onClick={closeAssistant}
               aria-label="Cerrar asistente de Pablo"
-              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-card motion-reduce:transition-none"
+              className="-mr-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-card motion-reduce:transition-none sm:h-11 sm:w-11"
             >
               <X size={18} aria-hidden="true" />
             </button>
@@ -410,10 +401,16 @@ const PortfolioAssistant = () => {
                 >
                   {message.role === "assistant" ? (
                     <>
-                      <RichMessageContent
-                        content={
-                        getVisibleAssistantContent(message) || genericAssistantError
+                      <MatrixRevealText
+                        text={
+                          getVisibleAssistantContent(message) ||
+                          genericAssistantError
                         }
+                        animate={message.animate === true}
+                        onComplete={() => handleRevealComplete(message.id)}
+                        renderText={(visibleText) => (
+                          <RichMessageContent content={visibleText} />
+                        )}
                       />
                       {message.retryContent && (
                         <button
@@ -500,11 +497,13 @@ const PortfolioAssistant = () => {
         </section>
       )}
 
+      <TechBurstCanvas ref={techBurstRef} />
+
       {!isOpen && (
         <button
           ref={triggerRef}
           type="button"
-          onClick={() => setIsOpen(true)}
+          onClick={openAssistant}
           aria-label="Abrir asistente de Pablo"
           aria-controls="portfolio-assistant-panel"
           aria-expanded={isOpen}

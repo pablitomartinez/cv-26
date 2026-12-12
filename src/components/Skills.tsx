@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import SkillsWebglBackdrop from "@/components/SkillsWebglBackdrop";
 
 const Skills = () => {
   const { t } = useTranslation();
@@ -48,8 +49,9 @@ const Skills = () => {
   ];
 
   return (
-    <section id="skills" className="py-24 bg-background">
-      <div className="container mx-auto px-6">
+    <section id="skills" className="relative overflow-hidden bg-background py-24">
+      <SkillsWebglBackdrop />
+      <div className="container relative z-10 mx-auto px-6">
         <h2 className="text-primary font-body text-xs tracking-[0.3em] uppercase mb-12">
           {t("skills.title")}
         </h2>
