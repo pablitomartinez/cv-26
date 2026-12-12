@@ -144,8 +144,11 @@ const RichMessageContent = ({ content }: { content: string }) => {
   return <>{rendered}</>;
 };
 
+const CLOSE_ANIMATION_MS = 200;
+
 const PortfolioAssistant = () => {
   const [isOpen, setIsOpen] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([initialMessage]);
   const [isSending, setIsSending] = useState(false);
@@ -157,8 +160,15 @@ const PortfolioAssistant = () => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const nextMessageId = useRef(2);
   const requestInFlightRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
 
   const openAssistant = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+
+    setIsClosing(false);
     // Only a fresh chat replays the greeting; existing history stays static.
     setMessages((currentMessages) =>
       currentMessages.length === 1
@@ -169,6 +179,8 @@ const PortfolioAssistant = () => {
   }, []);
 
   const closeAssistant = useCallback(() => {
+    if (!isOpen || isClosing) return;
+
     // A panel closed mid-animation should not replay its history on reopen.
     setMessages((currentMessages) =>
       currentMessages.some((message) => message.animate)
@@ -177,13 +189,47 @@ const PortfolioAssistant = () => {
           )
         : currentMessages,
     );
-    setIsOpen(false);
-  }, []);
+
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setIsClosing(false);
+      setIsOpen(false);
+      return;
+    }
+
+    // Keep the panel mounted while its exit animation plays, then unmount it.
+    setIsClosing(true);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setIsClosing(false);
+      setIsOpen(false);
+    }, CLOSE_ANIMATION_MS);
+  }, [isClosing, isOpen]);
+
+  useEffect(
+    () => () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!isOpen) {
       // Restore focus after React mounts the trigger again, but not on initial load.
-      if (wasOpenRef.current) triggerRef.current?.focus();
+      if (wasOpenRef.current) {
+        triggerRef.current?.focus();
+
+        // A small pulse on the trigger suggests the chat folded back into it.
+        const rect = triggerRef.current?.getBoundingClientRect();
+        if (rect) {
+          techBurstRef.current?.burst(
+            rect.left + rect.width / 2,
+            rect.top + rect.height / 2,
+            0.85,
+          );
+        }
+      }
       wasOpenRef.current = false;
       return;
     }
@@ -197,8 +243,18 @@ const PortfolioAssistant = () => {
       }
     };
 
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && panelRef.current?.contains(target)) return;
+      closeAssistant();
+    };
+
     window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
   }, [closeAssistant, isOpen]);
 
   useEffect(() => {
@@ -334,7 +390,7 @@ const PortfolioAssistant = () => {
 
   return (
     <>
-      {isOpen && (
+      {(isOpen || isClosing) && (
         <section
           ref={panelRef}
           id="portfolio-assistant-panel"
@@ -342,7 +398,11 @@ const PortfolioAssistant = () => {
           aria-labelledby="portfolio-assistant-title"
           aria-describedby="portfolio-assistant-description"
           // One layer above Header (100), so it cannot intercept the close button.
-          className="fixed inset-x-3 bottom-3 z-[101] flex h-[min(78dvh,680px)] origin-bottom animate-in flex-col overflow-hidden rounded-2xl border border-primary/20 bg-card text-card-foreground shadow-2xl duration-200 ease-out fade-in-0 slide-in-from-bottom-3 zoom-in-95 sm:inset-x-auto sm:bottom-24 sm:right-5 sm:h-[min(640px,calc(100dvh-8rem))] sm:w-[min(410px,calc(100vw-2.5rem))] sm:origin-bottom-right md:right-8 motion-reduce:animate-none"
+          className={`fixed inset-x-3 bottom-3 z-[101] flex h-[min(78dvh,680px)] origin-bottom flex-col overflow-hidden rounded-2xl border border-primary/20 bg-card text-card-foreground shadow-2xl duration-200 ease-out sm:inset-x-auto sm:bottom-24 sm:right-5 sm:h-[min(640px,calc(100dvh-8rem))] sm:w-[min(410px,calc(100vw-2.5rem))] sm:origin-bottom-right md:right-8 motion-reduce:animate-none ${
+            isClosing
+              ? "pointer-events-none animate-out fade-out-0 slide-out-to-bottom-3 zoom-out-95"
+              : "animate-in fade-in-0 slide-in-from-bottom-3 zoom-in-95"
+          }`}
         >
           <header className="flex items-center gap-3 border-b border-border bg-background/70 px-4 py-3.5 backdrop-blur-sm sm:py-4">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground sm:h-10 sm:w-10">
@@ -499,7 +559,7 @@ const PortfolioAssistant = () => {
 
       <TechBurstCanvas ref={techBurstRef} />
 
-      {!isOpen && (
+      {!isOpen && !isClosing && (
         <button
           ref={triggerRef}
           type="button"
